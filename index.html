@@ -77,6 +77,10 @@ details .inner{padding:0 12px 12px}
 .clear[hidden]{display:none}
 select{width:100%; font:inherit; font-weight:600; color:var(--ink); background:var(--surface); border:2px solid var(--line); border-radius:6px; padding:10px; min-height:48px}
 select:focus-visible{outline:3px solid var(--accent); outline-offset:2px}
+.pen{min-height:36px; width:36px; padding:0; background:transparent; border:none; color:var(--accent); vertical-align:middle}
+.pen svg{width:18px; height:18px}
+details:not([open]) .pen-regal{display:none}
+.gl{display:flex; align-items:center; gap:2px; min-width:0}
 .side{display:flex; gap:8px; align-items:center; flex-shrink:0}
 /* Kamera */
 #scan{position:fixed; inset:0; z-index:50; background:#000; display:flex; flex-direction:column}
@@ -410,7 +414,7 @@ function fmtAge(ts) {
   if (d < 730) return `${Math.floor(d / 30)} Monate`;
   return `${Math.floor(d / 365)} Jahre`;
 }
-let ageMin = 0, sortMode = 'regal';
+let ageMin = 0, sortMode = 'regal', openGroups = new Set(), editing = null;
 
 /* ---------- Tab: Suchen ---------- */
 function buildSearch() {
@@ -594,6 +598,47 @@ function buildList() {
   $('#f').addEventListener('input', e => { listFilter = e.target.value.trim(); drawList(); });
   $('#sort').addEventListener('change', e => { sortMode = e.target.value; drawList(); });
 }
+const PEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+function regalName(k) { for (const it of items.values()) if (key(it.regal) === k) return it.regal; return k; }
+function startEdit(type, id) {
+  confirmId = '';
+  editing = {type, id, value: type === 'item' ? ((items.get(id) || {}).radsatz || '') : regalName(id), msg: '', merge: false};
+  drawList();
+  const i = $('#ed'); if (i) { i.focus(); i.select(); }
+}
+function cancelEdit() { editing = null; drawList(); }
+function editFail(t) { editing.msg = t; drawList(); const i = $('#ed'); if (i) i.focus(); }
+function saveEdit() {
+  if (!editing) return;
+  const i = $('#ed'), nv = (i ? i.value : editing.value).trim();
+  editing.value = nv;
+  if (!nv) { editFail('Bitte etwas eingeben.'); return; }
+  if (editing.type === 'item') {
+    const old = items.get(editing.id);
+    if (!old) { editing = null; drawList(); return; }
+    const nid = idOf(nv);
+    if (nid !== editing.id) {
+      if (items.has(nid)) { editFail(`„${nv}“ gibt es schon im Lager (Regal ${items.get(nid).regal}).`); return; }
+      if (regals().has(key(nv))) { editFail(`„${nv}“ ist ein Regal.`); return; }
+    }
+    put({radsatz: nv, regal: old.regal, ts: old.ts});
+    if (nid !== editing.id) del(editing.id);
+    msg(`${old.radsatz} heißt jetzt ${nv}.`, 'ok');
+  } else {
+    const k = editing.id, nk = key(nv), oldName = regalName(k);
+    if (items.has(idOf(nv))) { editFail(`„${nv}“ ist ein Radsatz. Gib den Namen eines Regals ein.`); return; }
+    const exists = nk !== k && regals().has(nk);
+    if (exists && !editing.merge) {
+      editing.merge = true; editing.msg = `Das Regal „${regalName(nk)}“ gibt es schon. Die Radsätze kommen dort hinein.`;
+      drawList(); return;
+    }
+    const target = exists ? regalName(nk) : nv;
+    putMany([...items.values()].filter(it => key(it.regal) === k).map(it => ({...it, regal: target})));
+    if (openGroups.delete(k)) openGroups.add(key(target));
+    msg(`Regal ${oldName} heißt jetzt ${target}.`, 'ok');
+  }
+  editing = null; drawHeader(); drawList();
+}
 function drawList() {
   const body = $('#listBody'); if (!body) return;
   syncClear('f');
@@ -607,20 +652,33 @@ function drawList() {
   if (info) info.textContent = (v || ageMin) ? `${rows.length} von ${items.size} Radsätzen` : '';
   if (!rows.length) { body.innerHTML = `<p class="hint">${items.size ? 'Dazu gibt es keinen Eintrag.' : 'Noch keine Radsätze eingelagert.'}</p>`; return; }
   const delBtn = x => { const sure = confirmId === x.id; return `<button type="button" class="danger small ${sure ? 'sure' : ''}" data-act="del" data-id="${esc(x.id)}">${sure ? 'Sicher?' : 'Entnehmen'}</button>`; };
+  const penItem = x => `<button type="button" class="pen" data-act="editItem" data-id="${esc(x.id)}" aria-label="Radsatz-Nummer ändern">${PEN}</button>`;
   const when = x => `${fmtDate(x.ts)} · ${fmtAge(x.ts)}`;
+  const editMsg = () => editing.msg ? `<p class="muted" style="color:var(--warn); margin:6px 0 0">${esc(editing.msg)}</p>` : '';
+  const editInput = () => `<input type="text" id="ed" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${esc(editing.value)}">`;
+  const itemEdit = () => `<li style="flex-wrap:wrap"><div style="flex:1; min-width:200px"><label for="ed">Radsatz-Nummer ändern</label>${editInput()}${editMsg()}</div>
+    <div class="side"><button type="button" class="small" data-act="saveEdit">Speichern</button><button type="button" class="ghost small" data-act="cancelEdit">Abbrechen</button></div></li>`;
+  const itemLi = (x, withTag) => {
+    if (editing && editing.type === 'item' && editing.id === x.id) return itemEdit();
+    return `<li><div><div class="code">${esc(x.radsatz)}${penItem(x)}</div><div class="muted">${when(x)}</div></div>${withTag ? `<div class="side"><span class="tag">${esc(x.regal)}</span>${delBtn(x)}</div>` : delBtn(x)}</li>`;
+  };
   if (sortMode !== 'regal') {
     rows.sort((a, b) => sortMode === 'old' ? (a.ts || 0) - (b.ts || 0) : (b.ts || 0) - (a.ts || 0));
-    body.innerHTML = `<ul class="plain" style="margin-top:0">${rows.map(x =>
-      `<li><div><div class="code">${esc(x.radsatz)}</div><div class="muted">${when(x)}</div></div><div class="side"><span class="tag">${esc(x.regal)}</span>${delBtn(x)}</div></li>`).join('')}</ul>`;
+    body.innerHTML = `<ul class="plain" style="margin-top:0">${rows.map(x => itemLi(x, true)).join('')}</ul>`;
     return;
   }
   const groups = new Map();
   rows.forEach(x => { const k = key(x.regal); if (!groups.has(k)) groups.set(k, {name: x.regal, list: []}); groups.get(k).list.push(x); });
   const sorted = [...groups.values()].sort((a, b) => natural(a.name, b.name));
-  const open = v || ageMin || sorted.length <= 2;
-  body.innerHTML = sorted.map(g => `<details ${open ? 'open' : ''}><summary><span class="tag">${esc(g.name)}</span><span class="count">${g.list.length} Radsätze</span></summary><div class="inner"><ul class="plain" style="margin-top:0">${
-    g.list.sort((a, b) => natural(a.radsatz, b.radsatz)).map(x =>
-      `<li><div><div class="code">${esc(x.radsatz)}</div><div class="muted">${when(x)}</div></div>${delBtn(x)}</li>`).join('')}</ul></div></details>`).join('');
+  body.innerHTML = sorted.map(g => {
+    const k = key(g.name), isOpen = v || ageMin || sorted.length <= 2 || openGroups.has(k) || (editing && editing.type === 'regal' && editing.id === k);
+    const regalBox = editing && editing.type === 'regal' && editing.id === k
+      ? `<div class="card" style="margin-bottom:10px"><label for="ed">Regal umbenennen</label>${editInput()}${editMsg()}
+         <div class="actions"><button type="button" class="small" data-act="saveEdit">${editing.merge ? 'Zusammenlegen' : 'Speichern'}</button><button type="button" class="ghost small" data-act="cancelEdit">Abbrechen</button></div>
+         <p class="muted" style="margin:8px 0 0">Gilt für alle ${g.list.length} Radsätze in diesem Regal.</p></div>` : '';
+    return `<details data-k="${esc(k)}" ${isOpen ? 'open' : ''}><summary><span class="gl"><span class="tag">${esc(g.name)}</span><button type="button" class="pen pen-regal" data-act="editRegal" data-k="${esc(k)}" aria-label="Regal umbenennen">${PEN}</button></span><span class="count">${g.list.length} Radsätze</span></summary>
+      <div class="inner">${regalBox}<ul class="plain" style="margin-top:0">${g.list.sort((a, b) => natural(a.radsatz, b.radsatz)).map(x => itemLi(x, false)).join('')}</ul></div></details>`;
+  }).join('');
 }
 function doExport() {
   const rows = [...items.values()].sort((a, b) => natural(a.regal, b.regal) || natural(a.radsatz, b.radsatz));
@@ -648,7 +706,7 @@ function importText(t) {
 
 /* ---------- Steuerung ---------- */
 function setTab(t) {
-  Scanner.close(); tab = t; confirmId = ''; msg('');
+  Scanner.close(); tab = t; confirmId = ''; editing = null; msg('');
   if (t === 'search') buildSearch(); else if (t === 'in') buildIn(); else if (t === 'move') buildMove(); else buildList();
   update();
 }
@@ -661,6 +719,10 @@ document.addEventListener('click', e => {
   const act = el.dataset.act;
   if (act === 'tab') setTab(el.dataset.tab);
   else if (act === 'closeScan') Scanner.close();
+  else if (act === 'editRegal') { e.preventDefault(); openGroups.add(el.dataset.k); startEdit('regal', el.dataset.k); }
+  else if (act === 'editItem') startEdit('item', el.dataset.id);
+  else if (act === 'saveEdit') saveEdit();
+  else if (act === 'cancelEdit') cancelEdit();
   else if (act === 'clearQ') { const q = $('#q'); q.value = ''; drawSearch(); q.focus(); }
   else if (act === 'clearF') { const f = $('#f'); f.value = ''; listFilter = ''; drawList(); f.focus(); }
   else if (act === 'login') doLogin();
@@ -700,6 +762,15 @@ $('#csvfile').addEventListener('change', e => {
   const r = new FileReader(); r.onload = () => importText(String(r.result).replace(/^﻿/, '')); r.readAsText(f, 'utf-8'); e.target.value = '';
 });
 $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doLogin(); } });
+document.addEventListener('toggle', e => {
+  const d = e.target; if (!d || d.tagName !== 'DETAILS' || !d.dataset.k) return;
+  if (d.open) openGroups.add(d.dataset.k); else openGroups.delete(d.dataset.k);
+}, true);
+document.addEventListener('input', e => { if (editing && e.target.id === 'ed') { editing.value = e.target.value; editing.merge = false; } });
+document.addEventListener('keydown', e => {
+  if (!editing || e.target.id !== 'ed') return;
+  if (e.key === 'Enter') { e.preventDefault(); saveEdit(); } else if (e.key === 'Escape') cancelEdit();
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) Scanner.close(); });
 
 activeRegal = ls.get('rl_regal', '');
